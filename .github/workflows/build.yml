@@ -32,6 +32,12 @@ jobs:
           printf 'CONFIG_KSU_MANUAL_HOOK=n\nCONFIG_KSU_KPROBES_HOOK=n\nCONFIG_KSU_SYSCALL_TABLE_HOOK=y\n' >> "$DEF"
           tail -6 "$DEF"
 
+      - name: Drop the devpts hook that only the dev branch provides
+        run: |
+          sed -i -e '/extern int ksu_handle_devpts/d' \
+                 -e '/ksu_handle_devpts(dentry->d_inode);/d' fs/devpts/inode.c
+          echo "remaining references:"; grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none"
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
