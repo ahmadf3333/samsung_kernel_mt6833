@@ -15,12 +15,22 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Point KernelSU-Next at the dev branch
+      - name: Point KernelSU-Next at the legacy branch
         run: |
           cd KernelSU-Next
-          git fetch --depth=1 origin dev
-          git checkout -B dev FETCH_HEAD
+          git fetch --depth=1 origin legacy
+          git checkout -B legacy FETCH_HEAD
           git log --oneline -1
+
+      - name: Set syscall-table hook mode in the defconfig
+        run: |
+          DEF=arch/arm64/configs/a13ve_defconfig
+          sed -i -e '/CONFIG_KSU_LSM_SECURITY_HOOKS/d' \
+                 -e '/CONFIG_KSU_MANUAL_HOOK/d' \
+                 -e '/CONFIG_KSU_KPROBES_HOOK/d' \
+                 -e '/CONFIG_KSU_SYSCALL_TABLE_HOOK/d' "$DEF"
+          printf 'CONFIG_KSU_MANUAL_HOOK=n\nCONFIG_KSU_KPROBES_HOOK=n\nCONFIG_KSU_SYSCALL_TABLE_HOOK=y\n' >> "$DEF"
+          tail -6 "$DEF"
 
       - name: Install build dependencies
         run: |
