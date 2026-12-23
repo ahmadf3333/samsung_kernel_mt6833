@@ -15,11 +15,11 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Point KernelSU-Next at the legacy branch
+      - name: Point KernelSU-Next at the dev branch
         run: |
           cd KernelSU-Next
-          git fetch --depth=1 origin legacy
-          git checkout -B legacy FETCH_HEAD
+          git fetch --depth=1 origin dev
+          git checkout -B dev FETCH_HEAD
           git log --oneline -1
 
       - name: Install build dependencies
