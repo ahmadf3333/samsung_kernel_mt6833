@@ -1,0 +1,57 @@
+name: Build equinoX kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Point KernelSU-Next at the legacy branch
+        run: |
+          cd KernelSU-Next
+          git fetch --depth=1 origin legacy
+          git checkout -B legacy FETCH_HEAD
+          git log --oneline -1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libelf-dev libssl-dev python3 zip zstd git
+
+      - name: Fetch toolchain
+        run: git clone --depth=1 https://github.com/nostalgiceagle/toolchains toolchain
+
+      - name: Build kernel
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE="$PWD/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-"
+          export CC="$PWD/toolchain/clang/host/linux-x86/clang-r383902/bin/clang"
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          make O=out a13ve_defconfig
+          make O=out -j"$(nproc)"
+
+      - name: Package AnyKernel zip
+        run: |
+          mkdir -p zip
+          cp -a equinoX/. zip/
+          cp out/arch/arm64/boot/Image zip/Image
+          if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
+          ( cd zip && zip -r9 ../equinoX-A137x-ci.zip . )
+
+      - name: Upload the flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: equinoX-A137x-ci
+          path: equinoX-A137x-ci.zip
+          if-no-files-found: error
