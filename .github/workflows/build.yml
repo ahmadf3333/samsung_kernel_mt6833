@@ -80,7 +80,7 @@ jobs:
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export KCFLAGS=-w
           make O=out a13ve_defconfig
-          make O=out -j"$(nproc)"
+          make O=out KSU_VERSION_OVERRIDE=33355 KSU_VERSION_TAG_OVERRIDE=v3.4.2 -j"$(nproc)"
 
       - name: Package AnyKernel zip
         run: |
@@ -88,11 +88,11 @@ jobs:
           cp -a equinoX/. zip/
           cp out/arch/arm64/boot/Image zip/Image
           if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
-          ( cd zip && zip -r9 ../equinoX-A137x-ksu342.zip . )
+          ( cd zip && zip -r9 ../equinoX-A137x-ksu33355.zip . )
 
       - name: Upload the flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: equinoX-A137x-ksu342
-          path: equinoX-A137x-ksu342.zip
+          name: equinoX-A137x-ksu33355
+          path: equinoX-A137x-ksu33355.zip
           if-no-files-found: error
