@@ -7,6 +7,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: manualhook
+            ksu: "y"
+          - variant: noksu
+            ksu: "n"
 
     steps:
       - name: Checkout kernel source
@@ -16,27 +24,30 @@ jobs:
           fetch-depth: 1
 
       - name: Point KernelSU-Next at the legacy branch
+        if: matrix.ksu == 'y'
         run: |
           cd KernelSU-Next
           git fetch --depth=1 origin legacy
           git checkout -B legacy FETCH_HEAD
           git log --oneline -1
 
-      - name: Set syscall-table hook mode in the defconfig
+      - name: Set manual-hook mode in the defconfig
         run: |
           DEF=arch/arm64/configs/a13ve_defconfig
-          sed -i -e '/CONFIG_KSU_LSM_SECURITY_HOOKS/d' \
-                 -e '/CONFIG_KSU_MANUAL_HOOK/d' \
-                 -e '/CONFIG_KSU_KPROBES_HOOK/d' \
-                 -e '/CONFIG_KSU_SYSCALL_TABLE_HOOK/d' "$DEF"
-          printf 'CONFIG_KSU_MANUAL_HOOK=n\nCONFIG_KSU_KPROBES_HOOK=n\nCONFIG_KSU_SYSCALL_TABLE_HOOK=y\n' >> "$DEF"
-          tail -6 "$DEF"
+          sed -i -e '/CONFIG_KSU/d' "$DEF"
+          if [ "${{ matrix.ksu }}" = "y" ]; then
+            printf 'CONFIG_KSU=y\nCONFIG_KSU_DEBUG=n\nCONFIG_KSU_ALLOWLIST_WORKAROUND=n\nCONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEF"
+          else
+            printf '# CONFIG_KSU is not set\n' >> "$DEF"
+          fi
+          tail -8 "$DEF"
 
-      - name: Drop the devpts hook that only the dev branch provides
+      - name: Drop the devpts hook this KSU version does not provide
+        if: matrix.ksu == 'y'
         run: |
           sed -i -e '/extern int ksu_handle_devpts/d' \
                  -e '/ksu_handle_devpts(dentry->d_inode);/d' fs/devpts/inode.c
-          echo "remaining references:"; grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none"
+          grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none left"
 
       - name: Install build dependencies
         run: |
@@ -63,11 +74,11 @@ jobs:
           cp -a equinoX/. zip/
           cp out/arch/arm64/boot/Image zip/Image
           if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
-          ( cd zip && zip -r9 ../equinoX-A137x-ci.zip . )
+          ( cd zip && zip -r9 ../equinoX-A137x-${{ matrix.variant }}.zip . )
 
       - name: Upload the flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: equinoX-A137x-ci
-          path: equinoX-A137x-ci.zip
+          name: equinoX-A137x-${{ matrix.variant }}
+          path: equinoX-A137x-${{ matrix.variant }}.zip
           if-no-files-found: error
