@@ -11,15 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: manualhook
-            ksu: "y"
-          - variant: noksu
+          - variant: pin-noksu
             ksu: "n"
+          - variant: pin-manualhook
+            ksu: "y"
 
     steps:
-      - name: Checkout kernel source
+      - name: Checkout kernel source at the known-good commit
         uses: actions/checkout@v4
         with:
+          ref: 1a3f66348237bad9d16db84fb1f3c0993443b55a
           submodules: recursive
           fetch-depth: 1
 
@@ -48,6 +49,33 @@ jobs:
           sed -i -e '/extern int ksu_handle_devpts/d' \
                  -e '/ksu_handle_devpts(dentry->d_inode);/d' fs/devpts/inode.c
           grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none left"
+
+      - name: Add the sys_reboot manual hook
+        if: matrix.ksu == 'y'
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/reboot.c'
+          s = open(p).read()
+          if 'ksu_handle_sys_reboot' in s:
+              print('already present')
+              raise SystemExit(0)
+          hook = (
+              "#ifdef CONFIG_KSU\n"
+              "    {\n"
+              "        extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);\n"
+              "        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "    }\n"
+              "#endif\n"
+          )
+          marker = 'SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,'
+          i = s.index(marker)
+          j = s.index('int ret = 0;', i)
+          j = s.index('\n', j) + 1
+          s = s[:j] + hook + s[j:]
+          open(p, 'w').write(s)
+          print('patched kernel/reboot.c')
+          PY
+          grep -n -A6 "ksu_handle_sys_reboot" kernel/reboot.c
 
       - name: Install build dependencies
         run: |
