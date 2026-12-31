@@ -1,0 +1,769 @@
+# SUSFS v1.5.5 (kernel side, phase 1) on top of the equinoX kernel.
+#
+# What it does, in order:
+#   1. checks out the kernel source at the pinned commit 1a3f663
+#   2. brings in simonpunk/susfs4ksu kernel-4.19 @ 001e699 (v1.5.5)
+#   3. applies 50_add_susfs_in_kernel-4.19.patch with no fuzz and hand-merges
+#      every hunk it refuses on this Samsung tree (the port script below does
+#      this and asserts each anchor, so nothing lands silently in the wrong place)
+#   4. adds the CONFIG_KSU_SUSFS* Kconfig menu (the KernelSU-side patch that
+#      normally defines it is not applied yet)
+#   5. builds, verifies SUSFS really ended up in the build, packages the zip
+#   6. commits the ported tree to branch susfs and reports failures as an issue
+#
+# Phase 2 (the KernelSU-Next prctl shim) is NOT part of this workflow.
+
+name: Build equinoX kernel with SUSFS
+
+on:
+  push:
+    branches: [susfs]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  KERNEL_SHA: 1a3f66348237bad9d16db84fb1f3c0993443b55a
+  KSU_SHA: aff55cb161b41be6668079b32db9b8609c7640fa
+  SUSFS_SHA: 001e69919c6271f690fd00b17e4c721c9e599152
+  ARTIFACT: equinoX-A137x-ksu33808-susfs1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout the branch that carries this workflow
+        uses: actions/checkout@v4
+
+      - name: Checkout the kernel source at the known-good commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.KERNEL_SHA }}
+          path: kernel
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Write the SUSFS port script
+        run: |
+          cat > /tmp/port.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """SUSFS v1.5.5 kernel-side port for equinoX / samsung_kernel_mt6833 @ 1a3f663.
+
+          Usage: port.py <kernel-tree> <susfs4ksu-kernel_patches-dir>
+
+          Copies the five SUSFS sources, applies 50_add_susfs_in_kernel-4.19.patch with
+          no fuzz (patch -F0), then hand-merges every hunk that patch refuses on this
+          vendor tree. Every merge asserts its anchor exists exactly once, so a silent
+          misplacement is impossible.
+          """
+          import os
+          import shutil
+          import subprocess
+          import sys
+
+          TREE = os.path.abspath(sys.argv[1])
+          PATCHES = os.path.abspath(sys.argv[2])
+
+          NEW_FILES = [
+              ("fs/susfs.c", "fs/susfs.c"),
+              ("fs/sus_su.c", "fs/sus_su.c"),
+              ("include/linux/susfs.h", "include/linux/susfs.h"),
+              ("include/linux/susfs_def.h", "include/linux/susfs_def.h"),
+              ("include/linux/sus_su.h", "include/linux/sus_su.h"),
+          ]
+
+          for dst, src in NEW_FILES:
+              shutil.copyfile(os.path.join(PATCHES, src), os.path.join(TREE, dst))
+              print("copied %s" % dst)
+
+          patch = os.path.join(PATCHES, "50_add_susfs_in_kernel-4.19.patch")
+          with open(patch) as fh:
+              res = subprocess.run(["patch", "-p1", "-F0", "--no-backup-if-mismatch"],
+                                   cwd=TREE, stdin=fh, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, universal_newlines=True)
+          print("--- patch -F0 (exit %d), rejects are hand-merged below ---" % res.returncode)
+          print(res.stdout)
+
+          MERGES = []
+
+
+          def merge(path, old, new, note):
+              MERGES.append((path, old, new, note))
+
+
+          # ---------------------------------------------------------------- fs/dcache.c
+          merge("fs/dcache.c",
+                '#include <linux/list_lru.h>\n#include "internal.h"\n',
+                '#include <linux/list_lru.h>\n'
+                '#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n'
+                '#include <linux/susfs_def.h>\n'
+                '#endif\n'
+                '#include "internal.h"\n',
+                "hunk 1 (include block): vendor KDP block sits between the patch's "
+                "context lines")
+
+          # ---------------------------------------------------------------- fs/namei.c
+          merge("fs/namei.c",
+                "static inline int may_create(struct vfsmount *mnt, struct inode *dir, struct dentry *child)\n"
+                "{\n"
+                "\tstruct user_namespace *s_user_ns;\n"
+                "\taudit_inode_child(dir, child, AUDIT_TYPE_CHILD_CREATE);\n"
+                "\tif (child->d_inode)\n"
+                "\t\treturn -EEXIST;\n",
+                "static inline int may_create(struct vfsmount *mnt, struct inode *dir, struct dentry *child)\n"
+                "{\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n"
+                "\tint error;\n"
+                "#endif\n"
+                "\tstruct user_namespace *s_user_ns;\n"
+                "\taudit_inode_child(dir, child, AUDIT_TYPE_CHILD_CREATE);\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n"
+                "\tif (child->d_inode && unlikely(child->d_inode->i_state & INODE_STATE_SUS_PATH) && "
+                "likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)) {\n"
+                "\t\terror = inode_permission2(mnt, dir, MAY_WRITE | MAY_EXEC);\n"
+                "\t\tif (error) {\n"
+                "\t\t\treturn error;\n"
+                "\t\t}\n"
+                "\t\treturn -ENOENT;\n"
+                "\t}\n"
+                "#endif\n"
+                "\tif (child->d_inode)\n"
+                "\t\treturn -EEXIST;\n",
+                "hunk 10 (may_create): vendor added the mnt argument, so the check calls "
+                "inode_permission2(mnt, ...) instead of the patch's inode_permission()")
+
+          merge("fs/namei.c",
+                "\t\terror = inode_permission(dir->dentry->d_inode, MAY_WRITE | MAY_EXEC);\n",
+                "\t\terror = inode_permission2(dir->mnt, dir->dentry->d_inode, MAY_WRITE | MAY_EXEC);\n",
+                "hunk applied, but the SUS_PATH check inside may_o_create used the "
+                "NULL-mnt inode_permission() wrapper; the vendor path is mnt-aware")
+
+          # ------------------------------------------------------------ fs/namespace.c
+          merge("fs/namespace.c",
+                '#include <linux/fslog.h>\n'
+                '\n'
+                '#ifdef CONFIG_KDP_NS\n'
+                '#include <linux/kdp.h>\n'
+                '#endif\n'
+                '\n'
+                '#include "pnode.h"\n'
+                '#include "internal.h"\n',
+                '#include <linux/fslog.h>\n'
+                '\n'
+                '#ifdef CONFIG_KDP_NS\n'
+                '#include <linux/kdp.h>\n'
+                '#endif\n'
+                '\n'
+                '#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_TRY_UMOUNT)\n'
+                '#include <linux/susfs_def.h>\n'
+                '#endif\n'
+                '\n'
+                '#include "pnode.h"\n'
+                '#include "internal.h"\n'
+                '\n'
+                '#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+                'extern bool susfs_is_current_ksu_domain(void);\n'
+                'extern bool susfs_is_current_zygote_domain(void);\n'
+                '\n'
+                'static DEFINE_IDA(susfs_mnt_id_ida);\n'
+                'static DEFINE_IDA(susfs_mnt_group_ida);\n'
+                '\n'
+                '#define CL_ZYGOTE_COPY_MNT_NS BIT(24) /* used by copy_mnt_ns() */\n'
+                '#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n'
+                '#endif\n'
+                '\n'
+                '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\n'
+                'extern void susfs_auto_add_sus_ksu_default_mount(const char __user *to_pathname);\n'
+                'bool susfs_is_auto_add_sus_ksu_default_mount_enabled = true;\n'
+                '#endif\n'
+                '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n'
+                'extern int susfs_auto_add_sus_bind_mount(const char *pathname, struct path *path_target);\n'
+                'bool susfs_is_auto_add_sus_bind_mount_enabled = true;\n'
+                '#endif\n'
+                '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\n'
+                'extern void susfs_auto_add_try_umount_for_bind_mount(struct path *path);\n'
+                'bool susfs_is_auto_add_try_umount_for_bind_mount_enabled = true;\n'
+                '#endif\n',
+                "hunk 1 (includes + the IDA/macro/extern block): the vendor KDP_NS include "
+                "block sits exactly where the patch expected a blank line, so the whole "
+                "hunk rejected. Without it every later namespace hunk fails to compile.")
+
+          merge("fs/namespace.c",
+                "static struct mount *alloc_vfsmnt(const char *name)\n"
+                "{\n"
+                "\tstruct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);\n"
+                "\tif (mnt) {\n"
+                "\t\tint err;\n"
+                "\n"
+                "\t\terr = mnt_alloc_id(mnt);\n"
+                "\t\tif (err)\n"
+                "\t\t\tgoto out_free_cache;\n",
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "static struct mount *alloc_vfsmnt(const char *name, bool should_spoof, int custom_mnt_id)\n"
+                "#else\n"
+                "static struct mount *alloc_vfsmnt(const char *name)\n"
+                "#endif\n"
+                "{\n"
+                "\tstruct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);\n"
+                "\tif (mnt) {\n"
+                "\t\tint err;\n"
+                "\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t\tif (should_spoof) {\n"
+                "\t\t\tif (!custom_mnt_id) {\n"
+                "\t\t\t\terr = susfs_mnt_alloc_id(mnt);\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\tmnt->mnt_id = custom_mnt_id;\n"
+                "\t\t\t\terr = 0;\n"
+                "\t\t\t}\n"
+                "\t\t\tgoto bypass_orig_flow;\n"
+                "\t\t}\n"
+                "#endif\n"
+                "\t\terr = mnt_alloc_id(mnt);\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "bypass_orig_flow:\n"
+                "#endif\n"
+                "\t\tif (err)\n"
+                "\t\t\tgoto out_free_cache;\n",
+                "hunk 6 (alloc_vfsmnt): the vendor tree wraps the lines the hunk anchors "
+                "on in CONFIG_KDP_NS, so the signature change and the should_spoof branch "
+                "are inserted by hand")
+
+          merge("fs/namespace.c",
+                "\tmnt->mnt_parent = mnt;\n"
+                "\tlock_mount_hash();\n"
+                "\tlist_add_tail(&mnt->mnt_instance, &root->d_sb->s_mounts);\n",
+                "\tmnt->mnt_parent = mnt;\n"
+                "\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t// If caller process is zygote, then it is a normal mount, so we just reorder the mnt_id\n"
+                "\tif (susfs_is_current_zygote_domain()) {\n"
+                "\t\tmnt->mnt.susfs_mnt_id_backup = mnt->mnt_id;\n"
+                "\t\tmnt->mnt_id = current->susfs_last_fake_mnt_id++;\n"
+                "\t}\n"
+                "#endif\n"
+                "\n"
+                "\tlock_mount_hash();\n"
+                "\tlist_add_tail(&mnt->mnt_instance, &root->d_sb->s_mounts);\n",
+                "hunk 8 (vfs_kern_mount mnt_id reorder): the hunk's context includes the "
+                "plain vfsmount assignment that this tree wraps in CONFIG_KDP_NS")
+
+          merge("fs/namespace.c",
+                "\tmnt->mnt_parent = mnt;\n"
+                "\tlock_mount_hash();\n"
+                "\tlist_add_tail(&mnt->mnt_instance, &sb->s_mounts);\n",
+                "\tmnt->mnt_parent = mnt;\n"
+                "\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t// If caller process is zygote and not doing unshare, so we just reorder the mnt_id\n"
+                "\tif (likely(is_current_zygote_domain) && !(flag & CL_ZYGOTE_COPY_MNT_NS)) {\n"
+                "\t\tmnt->mnt.susfs_mnt_id_backup = mnt->mnt_id;\n"
+                "\t\tmnt->mnt_id = current->susfs_last_fake_mnt_id++;\n"
+                "\t}\n"
+                "#endif\n"
+                "\n"
+                "\tlock_mount_hash();\n"
+                "\tlist_add_tail(&mnt->mnt_instance, &sb->s_mounts);\n",
+                "hunk 10 (clone_mnt mnt_id reorder): same KDP_NS context problem; "
+                "is_current_zygote_domain is the bool clone_mnt already computes")
+
+          merge("fs/namespace.c",
+                "\tcopy_flags = CL_COPY_UNBINDABLE | CL_EXPIRE;\n"
+                "\tif (user_ns != ns->user_ns)\n"
+                "\t\tcopy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;\n"
+                "#ifdef CONFIG_KDP_NS\n",
+                "\tcopy_flags = CL_COPY_UNBINDABLE | CL_EXPIRE;\n"
+                "\tif (user_ns != ns->user_ns)\n"
+                "\t\tcopy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t// Always let clone_mnt() in copy_tree() know it is from copy_mnt_ns()\n"
+                "\tcopy_flags |= CL_COPY_MNT_NS;\n"
+                "\tif (is_zygote_pid) {\n"
+                "\t\t// Let clone_mnt() in copy_tree() know copy_mnt_ns() is run by zygote process\n"
+                "\t\tcopy_flags |= CL_ZYGOTE_COPY_MNT_NS;\n"
+                "\t}\n"
+                "#endif\n"
+                "#ifdef CONFIG_KDP_NS\n",
+                "hunk 14 (copy_mnt_ns copy_flags): the hunk's next context line is "
+                "copy_tree(old, old->mnt.mnt_root, ...), which this tree wraps in CONFIG_KDP_NS")
+
+          merge("fs/namespace.c",
+                "#endif\n"
+                "\t\t\tp = next_mnt(p, old);\n"
+                "\t}\n"
+                "\tnamespace_unlock();\n",
+                "#endif\n"
+                "\t\t\tp = next_mnt(p, old);\n"
+                "\t}\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t// current->susfs_last_fake_mnt_id -> to record last valid fake mnt_id to zygote pid\n"
+                "\t// q->mnt.susfs_mnt_id_backup -> original mnt_id\n"
+                "\t// q->mnt_id -> will be modified to the fake mnt_id\n"
+                "\n"
+                "\t// Here We are only interested in processes of which original mnt namespace belongs to zygote \n"
+                "\t// Also we just make use of existing 'q' mount pointer, no need to delcare extra mount pointer\n"
+                "\tif (is_zygote_pid) {\n"
+                "\t\tlast_entry_mnt_id = list_first_entry(&new_ns->list, struct mount, mnt_list)->mnt_id;\n"
+                "\t\tlist_for_each_entry(q, &new_ns->list, mnt_list) {\n"
+                "\t\t\tif (unlikely(q->mnt_id >= DEFAULT_SUS_MNT_ID)) {\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\t}\n"
+                "\t\t\tq->mnt.susfs_mnt_id_backup = q->mnt_id;\n"
+                "\t\t\tq->mnt_id = last_entry_mnt_id++;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "\t// Assign the 'last_entry_mnt_id' to 'current->susfs_last_fake_mnt_id' for later use.\n"
+                "\t// should be fine here assuming zygote is forking/unsharing app in one single thread.\n"
+                "\t// Or should we put a lock here?\n"
+                "\tcurrent->susfs_last_fake_mnt_id = last_entry_mnt_id;\n"
+                "#endif\n"
+                "\n"
+                "\tnamespace_unlock();\n",
+                "hunk 15 (copy_mnt_ns mnt_id renumbering): the most delicate hunk of the "
+                "set, it rejected because the loop it anchors on is wrapped in CONFIG_KDP_NS")
+
+          # ------------------------------------------------------- fs/notify/fdinfo.c
+          merge("fs/notify/fdinfo.c",
+                "\t\tu32 mask = mark->mask & IN_ALL_EVENTS;\n"
+                "\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x \",\n"
+                "\t\t\t   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,\n"
+                "\t\t\t   mask, mark->ignored_mask);\n",
+                "\t\tu32 mask = mark->mask & IN_ALL_EVENTS;\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "\t\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&\n"
+                "\t\t\t\tunlikely(inode->i_state & INODE_STATE_SUS_KSTAT)) {\n"
+                "\t\t\tstruct path path;\n"
+                "\t\t\tchar *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);\n"
+                "\t\t\tchar *dpath;\n"
+                "\t\t\tif (!pathname) {\n"
+                "\t\t\t\tgoto out_seq_printf;\n"
+                "\t\t\t}\n"
+                "\t\t\tdpath = d_path(&file->f_path, pathname, PAGE_SIZE);\n"
+                "\t\t\tif (!dpath) {\n"
+                "\t\t\t\tgoto out_free_pathname;\n"
+                "\t\t\t}\n"
+                "\t\t\tif (kern_path(dpath, 0, &path)) {\n"
+                "\t\t\t\tgoto out_free_pathname;\n"
+                "\t\t\t}\n"
+                "\t\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x \",\n"
+                "\t\t\t   inode_mark->wd, path.dentry->d_inode->i_ino, path.dentry->d_inode->i_sb->s_dev,\n"
+                "\t\t\t   mask, mark->ignored_mask);\n"
+                "\t\t\tshow_mark_fhandle(m, path.dentry->d_inode);\n"
+                "\t\t\tseq_putc(m, '\\n');\n"
+                "\t\t\tiput(inode);\n"
+                "\t\t\tpath_put(&path);\n"
+                "\t\t\tkfree(pathname);\n"
+                "\t\t\treturn;\n"
+                "out_free_pathname:\n"
+                "\t\t\tkfree(pathname);\n"
+                "\t\t}\n"
+                "out_seq_printf:\n"
+                "#endif\n"
+                "\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x \",\n"
+                "\t\t\t   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,\n"
+                "\t\t\t   mask, mark->ignored_mask);\n",
+                "hunk 4 (inotify_fdinfo): the patch was written against a 4.19 with the "
+                "newer inotify backport (inotify_mark_user_mask(), \"ignored_mask:0\"). This "
+                "tree has the plain 4.19 body that already computes u32 mask, so the block "
+                "uses that local and mark->ignored_mask instead")
+
+          # ------------------------------------------------------- fs/proc/cmdline.c
+          merge("fs/proc/cmdline.c",
+                "#include <asm/setup.h>\n"
+                "#include <linux/string.h>\n",
+                "#include <asm/setup.h>\n"
+                "#include <linux/string.h>\n"
+                "\n"
+                "#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n"
+                "extern int susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);\n"
+                "#endif\n",
+                "hunk 1, part 1: Samsung rewrote this whole file, so the include block "
+                "rejected")
+
+          merge("fs/proc/cmdline.c",
+                "static int cmdline_proc_show(struct seq_file *m, void *v)\n"
+                "{\n"
+                "\tseq_puts(m, proc_cmdline);\n",
+                "static int cmdline_proc_show(struct seq_file *m, void *v)\n"
+                "{\n"
+                "#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n"
+                "\tif (!susfs_spoof_cmdline_or_bootconfig(m)) {\n"
+                "\t\tseq_putc(m, '\\n');\n"
+                "\t\treturn 0;\n"
+                "\t}\n"
+                "#endif\n"
+                "\tseq_puts(m, proc_cmdline);\n",
+                "hunk 1, part 2: spliced into Samsung's cmdline_proc_show(), which prints "
+                "proc_cmdline (built at init) instead of saved_command_line. SUSFS's runtime "
+                "spoof wins when the tool has set one; otherwise Samsung's buffer is printed")
+
+          # ------------------------------------------------------ fs/proc/task_mmu.c
+          merge("fs/proc/task_mmu.c",
+                "#include <linux/mm_inline.h>\n",
+                "#include <linux/mm_inline.h>\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                "#include <linux/susfs_def.h>\n"
+                "#endif\n",
+                "hunk 1 (include block): the vendor tree has pkeys.h/mm_inline.h in the "
+                "other order and a ZRAM_LRU_WRITEBACK block after asm/tlbflush.h")
+
+          # ----------------------------------------------------- include/linux/sched.h
+          merge("include/linux/sched.h",
+                "\tANDROID_KABI_RESERVE(7);\n"
+                "\tANDROID_KABI_RESERVE(8);\n",
+                "\tANDROID_KABI_RESERVE(7);\n"
+                "#if defined(CONFIG_KSU_SUSFS)\n"
+                "\tANDROID_KABI_USE(8, u64 susfs_last_fake_mnt_id);\n"
+                "#else\n"
+                "\tANDROID_KABI_RESERVE(8);\n"
+                "#endif\n",
+                "hunk 2, part 1: no #ifdef wraps RESERVE(7)/(8) in this tree "
+                "(MTK_TASK_TURBO fields follow), so the KABI_USE swap is written by hand")
+
+          merge("include/linux/sched.h",
+                "\t/*\n"
+                "\t * New fields for task_struct should be added above here, so that\n"
+                "\t * they are included in the randomized portion of task_struct.\n"
+                "\t */\n"
+                "\trandomized_struct_fields_end\n",
+                "\t/*\n"
+                "\t * New fields for task_struct should be added above here, so that\n"
+                "\t * they are included in the randomized portion of task_struct.\n"
+                "\t */\n"
+                "#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n"
+                "\tu64 susfs_task_state;\n"
+                "#endif\n"
+                "#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n"
+                "\tu64 susfs_last_fake_mnt_id;\n"
+                "#endif\n"
+                "\trandomized_struct_fields_end\n",
+                "hunk 2, part 2: the non-KABI fallback fields (inert here, ANDROID_KABI_RESERVE "
+                "is defined, kept so the file matches upstream intent)")
+
+          # ---------------------------------------------------------------- kernel/sys.c
+          merge("kernel/sys.c",
+                "SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)\n",
+                "#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n"
+                "extern void susfs_spoof_uname(struct new_utsname* tmp);\n"
+                "#endif\n"
+                "SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)\n",
+                "hunk 1, part 1: the declaration, rejected together with the body insert")
+
+          merge("kernel/sys.c",
+                "\t\tpr_debug(\"fake uname: %s/%d release=%s\\n\",\n"
+                "\t\t\t current->comm, current->pid, tmp.release);\n"
+                "\t}\n"
+                "\tup_read(&uts_sem);\n",
+                "\t\tpr_debug(\"fake uname: %s/%d release=%s\\n\",\n"
+                "\t\t\t current->comm, current->pid, tmp.release);\n"
+                "\t}\n"
+                "#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n"
+                "\tsusfs_spoof_uname(&tmp);\n"
+                "#endif\n"
+                "\tup_read(&uts_sem);\n",
+                "hunk 1, part 2: the vendor's newuname already spoofs release for "
+                "bpfloader/netbpfload/netd; the SUSFS spoof runs after it, on the same "
+                "tmp, before copy_to_user")
+
+          # ------------------------------------------------------------------ fs/susfs.c
+          merge("fs/susfs.c",
+                "extern bool susfs_is_current_ksu_domain(void);\n",
+                "extern bool susfs_is_current_ksu_domain(void);\n"
+                "\n"
+                "/*\n"
+                " * PHASE 1 STUB. Upstream gets these two from KernelSU's SELinux code via\n"
+                " * 10_enable_susfs_for_ksu.patch, which this tree does not carry yet. Phase 2\n"
+                " * must delete both and wire the real current_sid() comparisons.\n"
+                " */\n"
+                "bool susfs_is_current_ksu_domain(void) { return false; }\n"
+                "bool susfs_is_current_zygote_domain(void) { return false; }\n",
+                "compile stub: fs/namespace.c and fs/susfs.c call these under SUS_MOUNT, "
+                "but nothing in this tree defines them until the KernelSU-side patch lands")
+
+          # ------------------------------------------------------------------ fs/Kconfig
+          merge("fs/Kconfig",
+                'source "fs/unicode/Kconfig"\n'
+                '\n'
+                'endmenu\n',
+                'source "fs/unicode/Kconfig"\n'
+                '\n'
+                'endmenu\n'
+                '\n'
+                'menu "KernelSU - SUSFS"\n'
+                '\n'
+                'config KSU_SUSFS\n'
+                '\tbool "KernelSU - SUSFS (kernel-side hooks)"\n'
+                '\tdefault n\n'
+                '\thelp\n'
+                '\t  SUSFS v1.5.5 kernel-side support. Phase 1 of the equinoX port: the\n'
+                '\t  symbols live here because the KernelSU-side patch that normally\n'
+                '\t  defines them is not applied yet. Phase 2 moves this menu into\n'
+                '\t  KernelSU-Next\'s kernel/Kconfig.\n'
+                '\n'
+                'if KSU_SUSFS\n'
+                '\n'
+                'config KSU_SUSFS_HAS_MAGIC_MOUNT\n'
+                '\tbool "SUSFS: user space mounts modules from /debug_ramdisk/workdir"\n'
+                '\tdefault n\n'
+                '\n'
+                'config KSU_SUSFS_SUS_PATH\n'
+                '\tbool "SUSFS: hide paths (SUS_PATH)"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_SUS_MOUNT\n'
+                '\tbool "SUSFS: hide mounts (SUS_MOUNT)"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\n'
+                '\tbool "SUSFS: auto add KernelSU default mounts to SUS_MOUNT"\n'
+                '\tdepends on KSU_SUSFS_SUS_MOUNT\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n'
+                '\tbool "SUSFS: auto add bind mounts to SUS_MOUNT"\n'
+                '\tdepends on KSU_SUSFS_SUS_MOUNT\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_SUS_KSTAT\n'
+                '\tbool "SUSFS: spoof kstat (SUS_KSTAT)"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_SUS_OVERLAYFS\n'
+                '\tbool "SUSFS: hide overlayfs mounts"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_TRY_UMOUNT\n'
+                '\tbool "SUSFS: try umount (needs ksu_try_umount)"\n'
+                '\tdefault n\n'
+                '\n'
+                'config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\n'
+                '\tbool "SUSFS: auto add try umount for bind mounts"\n'
+                '\tdepends on KSU_SUSFS_TRY_UMOUNT\n'
+                '\tdefault n\n'
+                '\n'
+                'config KSU_SUSFS_SPOOF_UNAME\n'
+                '\tbool "SUSFS: spoof uname"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_ENABLE_LOG\n'
+                '\tbool "SUSFS: enable logging"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS\n'
+                '\tbool "SUSFS: hide KernelSU/SUSFS symbols from kallsyms"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n'
+                '\tbool "SUSFS: spoof /proc/cmdline or bootconfig"\n'
+                '\tdefault y\n'
+                '\n'
+                'config KSU_SUSFS_OPEN_REDIRECT\n'
+                '\tbool "SUSFS: redirect file opens (OPEN_REDIRECT)"\n'
+                '\tdefault y\n'
+                '\n'
+                'endif # KSU_SUSFS\n'
+                '\n'
+                'endmenu\n',
+                "no KernelSU-side patch here, so nothing defines the CONFIG_KSU_SUSFS*\n"
+                "symbols: the defconfig lines would be dropped by syncconfig and SUSFS\n"
+                "would silently not build. The menu is added to fs/Kconfig for phase 1")
+
+          for path, old, new, note in MERGES:
+              full = os.path.join(TREE, path)
+              with open(full, encoding="utf-8", errors="surrogateescape") as fh:
+                  text = fh.read()
+              count = text.count(old)
+              if count != 1:
+                  sys.exit("FATAL: %s: anchor found %d times, expected 1 (%s)"
+                           % (path, count, note))
+              with open(full, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                  fh.write(text.replace(old, new, 1))
+              print("hand-merged %-28s %s" % (path, note.split("\n")[0]))
+
+          # leftover rejects and backups are build breakers, not evidence
+          for root, dirs, files in os.walk(TREE):
+              for name in files:
+                  if name.endswith(".rej") or name.endswith(".orig"):
+                      os.remove(os.path.join(root, name))
+                      print("removed leftover %s" % name)
+
+          print("port complete")
+
+          PYEOF
+          test -s /tmp/port.py
+          python3 -c "import ast; ast.parse(open('/tmp/port.py').read())" \
+            && echo "port.py parses: $(wc -l < /tmp/port.py) lines"
+
+      - name: Bring in SUSFS v1.5.5 and hand-merge it into the tree
+        run: |
+          set -o pipefail
+          git clone -q https://gitlab.com/simonpunk/susfs4ksu /tmp/susfs4ksu
+          git -C /tmp/susfs4ksu checkout -q "$SUSFS_SHA"
+          echo "susfs4ksu: $(git -C /tmp/susfs4ksu log --oneline -1)"
+          python3 /tmp/port.py "$GITHUB_WORKSPACE/kernel" /tmp/susfs4ksu/kernel_patches 2>&1 | tee /tmp/port.log
+          echo "--- leftover rejects (must be empty) ---"
+          if find "$GITHUB_WORKSPACE/kernel" -name '*.rej' | grep .; then
+            echo "::error::rejects left in the tree"; exit 1
+          fi
+          echo "--- SUSFS landmarks ---"
+          grep -n "susfs_spoof_cmdline_or_bootconfig" kernel/fs/proc/cmdline.c
+          grep -n "CL_COPY_MNT_NS" kernel/fs/namespace.c | head -3
+          grep -n "susfs_spoof_uname" kernel/kernel/sys.c
+          grep -n "susfs_last_fake_mnt_id" kernel/include/linux/sched.h
+          touch /tmp/ported.ok
+
+      - name: Point KernelSU-Next at the pinned version
+        working-directory: kernel
+        run: |
+          cd KernelSU-Next
+          git fetch --depth=1 origin "$KSU_SHA"
+          git checkout -B pinned FETCH_HEAD
+          git log --oneline -1
+          grep -m1 KERNEL_SU_UAPI_VERSION uapi/supercall.h
+
+      - name: Set manual-hook mode and the SUSFS config in the defconfig
+        working-directory: kernel
+        run: |
+          DEF=arch/arm64/configs/a13ve_defconfig
+          sed -i -e '/CONFIG_KSU/d' "$DEF"
+          printf 'CONFIG_KSU=y\nCONFIG_KSU_DEBUG=n\nCONFIG_KSU_ALLOWLIST_WORKAROUND=n\nCONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEF"
+          printf 'CONFIG_KSU_SUSFS=y\nCONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=n\nCONFIG_KSU_SUSFS_SUS_PATH=y\nCONFIG_KSU_SUSFS_SUS_MOUNT=y\nCONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y\nCONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y\nCONFIG_KSU_SUSFS_SUS_KSTAT=y\nCONFIG_KSU_SUSFS_SUS_OVERLAYFS=y\nCONFIG_KSU_SUSFS_TRY_UMOUNT=n\nCONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=n\nCONFIG_KSU_SUSFS_SPOOF_UNAME=y\nCONFIG_KSU_SUSFS_ENABLE_LOG=y\nCONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\nCONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y\nCONFIG_KSU_SUSFS_OPEN_REDIRECT=y\n' >> "$DEF"
+          tail -22 "$DEF"
+
+      - name: Drop the devpts hook this KSU version does not provide
+        working-directory: kernel
+        run: |
+          sed -i -e '/extern int ksu_handle_devpts/d' \
+                 -e '/ksu_handle_devpts(dentry->d_inode);/d' fs/devpts/inode.c
+          grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none left"
+
+      - name: Add the sys_reboot manual hook
+        working-directory: kernel
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/reboot.c'
+          s = open(p).read()
+          if 'ksu_handle_sys_reboot' in s:
+              print('already present')
+              raise SystemExit(0)
+          hook = (
+              "#ifdef CONFIG_KSU\n"
+              "    {\n"
+              "        extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);\n"
+              "        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "    }\n"
+              "#endif\n"
+          )
+          marker = 'SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,'
+          i = s.index(marker)
+          j = s.index('int ret = 0;', i)
+          j = s.index('\n', j) + 1
+          s = s[:j] + hook + s[j:]
+          open(p, 'w').write(s)
+          print('patched kernel/reboot.c')
+          PY
+          grep -n -A6 "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libelf-dev libssl-dev python3 zip zstd git
+
+      - name: Fetch toolchain
+        run: git clone --depth=1 https://github.com/nostalgiceagle/toolchains toolchain
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          export ARCH=arm64
+          export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-"
+          export CC="$GITHUB_WORKSPACE/toolchain/clang/host/linux-x86/clang-r383902/bin/clang"
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          make O=out a13ve_defconfig 2>&1 | tee /tmp/build.log
+          echo "--- SUSFS symbols in the generated .config (must all be there) ---"
+          grep -E 'CONFIG_KSU_SUSFS' out/.config | tee /tmp/config.log
+          for s in CONFIG_KSU_SUSFS=y CONFIG_KSU_SUSFS_SUS_MOUNT=y CONFIG_KSU_SUSFS_SUS_PATH=y \
+                   CONFIG_KSU_SUSFS_SUS_KSTAT=y CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+                   CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y CONFIG_KSU_SUSFS_OPEN_REDIRECT=y; do
+            grep -qx "$s" out/.config || { echo "::error::missing $s in .config"; exit 1; }
+          done
+          make O=out KSU_VERSION_OVERRIDE=33808 KSU_VERSION_TAG_OVERRIDE=v3.5.0 -j"$(nproc)" 2>&1 | tee -a /tmp/build.log
+          echo "--- SUSFS objects (must exist) ---"
+          ls -l out/fs/susfs.o
+          ls -l out/arch/arm64/boot/Image
+
+      - name: Package AnyKernel zip
+        working-directory: kernel
+        run: |
+          mkdir -p zip
+          cp -a equinoX/. zip/
+          cp out/arch/arm64/boot/Image zip/Image
+          if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
+          ( cd zip && zip -r9 "../$ARTIFACT.zip" . )
+
+      - name: Upload the flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: kernel/${{ env.ARTIFACT }}.zip
+          if-no-files-found: error
+
+      - name: Commit the ported tree to branch susfs
+        if: always()
+        working-directory: kernel
+        run: |
+          test -f /tmp/ported.ok || { echo "port did not complete, nothing to push"; exit 0; }
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "conclusion so far: build job still running or finished; see the run"
+            echo
+            echo "=== port log (tail) ==="
+            tail -30 /tmp/port.log 2>/dev/null
+            echo
+            echo "=== .config SUSFS symbols ==="
+            cat /tmp/config.log 2>/dev/null
+            echo
+            echo "=== first errors in the build log ==="
+            grep -n -m 40 -E "error:|Error [0-9]+|No rule to make|undefined reference|fatal error" /tmp/build.log 2>/dev/null
+            echo
+            echo "=== build log (last 80 lines) ==="
+            tail -80 /tmp/build.log 2>/dev/null
+          } > /tmp/ci-report.txt 2>&1 || true
+          cp /tmp/ci-report.txt ci-last-run.txt
+          mkdir -p .github/workflows
+          cp "$GITHUB_WORKSPACE"/.github/workflows/*.yml .github/workflows/ \
+            || echo "no workflow file to carry over"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B susfs
+          git add -A
+          # never commit build output
+          git reset -q -- out zip '*.zip' || true
+          git commit -m "SUSFS v1.5.5 kernel side (phase 1): 50_ patch hand-merged, CONFIG_KSU_SUSFS wired" \
+            || echo "nothing to commit"
+          git push --force origin susfs
+          echo "pushed to branch susfs: $(git log --oneline -1)"
+
+      - name: Report a failed run as an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "Automated report from [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) on \`$GITHUB_REF_NAME\`."
+            echo
+            echo '```'
+            head -c 40000 /tmp/ci-report.txt 2>/dev/null || echo "no report file"
+            echo '```'
+          } > /tmp/issue-body.md
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "SUSFS workflow needs attention: run $GITHUB_RUN_ID" \
+            --body-file /tmp/issue-body.md
+

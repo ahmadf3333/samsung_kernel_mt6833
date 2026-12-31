@@ -322,3 +322,79 @@ source "fs/dlm/Kconfig"
 source "fs/unicode/Kconfig"
 
 endmenu
+
+menu "KernelSU - SUSFS"
+
+config KSU_SUSFS
+	bool "KernelSU - SUSFS (kernel-side hooks)"
+	default n
+	help
+	  SUSFS v1.5.5 kernel-side support. Phase 1 of the equinoX port: the
+	  symbols live here because the KernelSU-side patch that normally
+	  defines them is not applied yet. Phase 2 moves this menu into
+	  KernelSU-Next's kernel/Kconfig.
+
+if KSU_SUSFS
+
+config KSU_SUSFS_HAS_MAGIC_MOUNT
+	bool "SUSFS: user space mounts modules from /debug_ramdisk/workdir"
+	default n
+
+config KSU_SUSFS_SUS_PATH
+	bool "SUSFS: hide paths (SUS_PATH)"
+	default y
+
+config KSU_SUSFS_SUS_MOUNT
+	bool "SUSFS: hide mounts (SUS_MOUNT)"
+	default y
+
+config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+	bool "SUSFS: auto add KernelSU default mounts to SUS_MOUNT"
+	depends on KSU_SUSFS_SUS_MOUNT
+	default y
+
+config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+	bool "SUSFS: auto add bind mounts to SUS_MOUNT"
+	depends on KSU_SUSFS_SUS_MOUNT
+	default y
+
+config KSU_SUSFS_SUS_KSTAT
+	bool "SUSFS: spoof kstat (SUS_KSTAT)"
+	default y
+
+config KSU_SUSFS_SUS_OVERLAYFS
+	bool "SUSFS: hide overlayfs mounts"
+	default y
+
+config KSU_SUSFS_TRY_UMOUNT
+	bool "SUSFS: try umount (needs ksu_try_umount)"
+	default n
+
+config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+	bool "SUSFS: auto add try umount for bind mounts"
+	depends on KSU_SUSFS_TRY_UMOUNT
+	default n
+
+config KSU_SUSFS_SPOOF_UNAME
+	bool "SUSFS: spoof uname"
+	default y
+
+config KSU_SUSFS_ENABLE_LOG
+	bool "SUSFS: enable logging"
+	default y
+
+config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+	bool "SUSFS: hide KernelSU/SUSFS symbols from kallsyms"
+	default y
+
+config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+	bool "SUSFS: spoof /proc/cmdline or bootconfig"
+	default y
+
+config KSU_SUSFS_OPEN_REDIRECT
+	bool "SUSFS: redirect file opens (OPEN_REDIRECT)"
+	default y
+
+endif # KSU_SUSFS
+
+endmenu

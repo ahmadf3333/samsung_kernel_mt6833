@@ -1,0 +1,98 @@
+name: Build equinoX kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout kernel source at the known-good commit
+        uses: actions/checkout@v4
+        with:
+          ref: 1a3f66348237bad9d16db84fb1f3c0993443b55a
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Point KernelSU-Next at the version that matches manager v3.5.0
+        run: |
+          cd KernelSU-Next
+          git fetch --depth=1 origin aff55cb161b41be6668079b32db9b8609c7640fa
+          git checkout -B pinned FETCH_HEAD
+          git log --oneline -1
+          grep -m1 KERNEL_SU_UAPI_VERSION uapi/supercall.h
+
+      - name: Set manual-hook mode in the defconfig
+        run: |
+          DEF=arch/arm64/configs/a13ve_defconfig
+          sed -i -e '/CONFIG_KSU/d' "$DEF"
+          printf 'CONFIG_KSU=y\nCONFIG_KSU_DEBUG=n\nCONFIG_KSU_ALLOWLIST_WORKAROUND=n\nCONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEF"
+          tail -8 "$DEF"
+
+      - name: Drop the devpts hook this KSU version does not provide
+        run: |
+          sed -i -e '/extern int ksu_handle_devpts/d' \
+                 -e '/ksu_handle_devpts(dentry->d_inode);/d' fs/devpts/inode.c
+          grep -n "ksu_handle_devpts" fs/devpts/inode.c || echo "none left"
+
+      - name: Add the sys_reboot manual hook
+        run: |
+          python3 - <<'PY'
+          p = 'kernel/reboot.c'
+          s = open(p).read()
+          if 'ksu_handle_sys_reboot' in s:
+              print('already present')
+              raise SystemExit(0)
+          hook = (
+              "#ifdef CONFIG_KSU\n"
+              "    {\n"
+              "        extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);\n"
+              "        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "    }\n"
+              "#endif\n"
+          )
+          marker = 'SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,'
+          i = s.index(marker)
+          j = s.index('int ret = 0;', i)
+          j = s.index('\n', j) + 1
+          s = s[:j] + hook + s[j:]
+          open(p, 'w').write(s)
+          print('patched kernel/reboot.c')
+          PY
+          grep -n -A6 "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libelf-dev libssl-dev python3 zip zstd git
+
+      - name: Fetch toolchain
+        run: git clone --depth=1 https://github.com/nostalgiceagle/toolchains toolchain
+
+      - name: Build kernel
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE="$PWD/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-"
+          export CC="$PWD/toolchain/clang/host/linux-x86/clang-r383902/bin/clang"
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          make O=out a13ve_defconfig
+          make O=out KSU_VERSION_OVERRIDE=33808 KSU_VERSION_TAG_OVERRIDE=v3.5.0 -j"$(nproc)"
+
+      - name: Package AnyKernel zip
+        run: |
+          mkdir -p zip
+          cp -a equinoX/. zip/
+          cp out/arch/arm64/boot/Image zip/Image
+          if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
+          ( cd zip && zip -r9 ../equinoX-A137x-ksu33808.zip . )
+
+      - name: Upload the flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: equinoX-A137x-ksu33808
+          path: equinoX-A137x-ksu33808.zip
+          if-no-files-found: error
