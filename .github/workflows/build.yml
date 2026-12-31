@@ -63,6 +63,29 @@ jobs:
           PY
           grep -n -A6 "ksu_handle_sys_reboot" kernel/reboot.c
 
+      - name: Add the setresuid manual hook
+        run: |
+          python3 - <<'PY2'
+          p = 'kernel/sys.c'
+          s = open(p).read()
+          if 'ksu_handle_setresuid' in s:
+              print('already present')
+              raise SystemExit(0)
+          marker = 'long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)\n{\n'
+          decl = ('#ifdef CONFIG_KSU\n'
+                  'extern int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid);\n'
+                  '#endif\n')
+          hook = ('#ifdef CONFIG_KSU\n'
+                  '\tksu_handle_setresuid(current_uid().val, ruid);\n'
+                  '#endif\n')
+          i = s.index(marker)
+          j = i + len(marker)
+          s = s[:i] + decl + marker + hook + s[j:]
+          open(p, 'w').write(s)
+          print('patched kernel/sys.c')
+          PY2
+          grep -n -B3 -A2 "ksu_handle_setresuid" kernel/sys.c
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -88,11 +111,11 @@ jobs:
           cp -a equinoX/. zip/
           cp out/arch/arm64/boot/Image zip/Image
           if [ -f out/arch/arm64/boot/dtbo.img ]; then cp out/arch/arm64/boot/dtbo.img zip/dtbo.img; fi
-          ( cd zip && zip -r9 ../equinoX-A137x-ksu33355.zip . )
+          ( cd zip && zip -r9 ../equinoX-A137x-ksu33355-v9.zip . )
 
       - name: Upload the flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: equinoX-A137x-ksu33355
-          path: equinoX-A137x-ksu33355.zip
+          name: equinoX-A137x-ksu33355-v9
+          path: equinoX-A137x-ksu33355-v9.zip
           if-no-files-found: error
