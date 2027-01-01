@@ -1,62 +1,155 @@
-run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53057164594
-conclusion so far: build job still running or finished; see the run
-
-=== port log (tail) ===
-1 out of 1 hunk FAILED -- saving rejects to file kernel/sys.c.rej
-
-hand-merged fs/dcache.c                  hunk 1 (include block): vendor KDP block sits between the patch's context lines
-hand-merged fs/namei.c                   hunk 10 (may_create): vendor added the mnt argument, so the check calls inode_permission2(mnt, ...) instead of the patch's inode_permission()
-hand-merged fs/namei.c                   hunk applied, but the SUS_PATH check inside may_o_create used the NULL-mnt inode_permission() wrapper; the vendor path is mnt-aware
-hand-merged fs/namespace.c               hunk 1 (includes + the IDA/macro/extern block): the vendor KDP_NS include block sits exactly where the patch expected a blank line, so the whole hunk rejected. Without it every later namespace hunk fails to compile.
-hand-merged fs/namespace.c               hunk 6 (alloc_vfsmnt): the vendor tree wraps the lines the hunk anchors on in CONFIG_KDP_NS, so the signature change and the should_spoof branch are inserted by hand
-hand-merged fs/namespace.c               hunk 8 (vfs_kern_mount mnt_id reorder): the hunk's context includes the plain vfsmount assignment that this tree wraps in CONFIG_KDP_NS
-hand-merged fs/namespace.c               hunk 10 (clone_mnt mnt_id reorder): same KDP_NS context problem; is_current_zygote_domain is the bool clone_mnt already computes
-hand-merged fs/namespace.c               hunk 14 (copy_mnt_ns copy_flags): the hunk's next context line is copy_tree(old, old->mnt.mnt_root, ...), which this tree wraps in CONFIG_KDP_NS
-hand-merged fs/namespace.c               hunk 15 (copy_mnt_ns mnt_id renumbering): the most delicate hunk of the set, it rejected because the loop it anchors on is wrapped in CONFIG_KDP_NS
-hand-merged fs/notify/fdinfo.c           hunk 4 (inotify_fdinfo): the patch was written against a 4.19 with the newer inotify backport (inotify_mark_user_mask(), "ignored_mask:0"). This tree has the plain 4.19 body that already computes u32 mask, so the block uses that local and mark->ignored_mask instead
-hand-merged fs/proc/cmdline.c            hunk 1, part 1: Samsung rewrote this whole file, so the include block rejected
-hand-merged fs/proc/cmdline.c            hunk 1, part 2: spliced into Samsung's cmdline_proc_show(), which prints proc_cmdline (built at init) instead of saved_command_line. SUSFS's runtime spoof wins when the tool has set one; otherwise Samsung's buffer is printed
-hand-merged fs/proc/task_mmu.c           hunk 1 (include block): the vendor tree has pkeys.h/mm_inline.h in the other order and a ZRAM_LRU_WRITEBACK block after asm/tlbflush.h
-hand-merged include/linux/sched.h        hunk 2, part 1: no #ifdef wraps RESERVE(7)/(8) in this tree (MTK_TASK_TURBO fields follow), so the KABI_USE swap is written by hand
-hand-merged include/linux/sched.h        hunk 2, part 2: the non-KABI fallback fields (inert here, ANDROID_KABI_RESERVE is defined, kept so the file matches upstream intent)
-hand-merged kernel/sys.c                 hunk 1, part 1: the declaration, rejected together with the body insert
-hand-merged kernel/sys.c                 hunk 1, part 2: the vendor's newuname already spoofs release for bpfloader/netbpfload/netd; the SUSFS spoof runs after it, on the same tmp, before copy_to_user
-hand-merged fs/susfs.c                   compile stub: fs/namespace.c and fs/susfs.c call these under SUS_MOUNT, but nothing in this tree defines them until the KernelSU-side patch lands
-hand-merged fs/Kconfig                   no KernelSU-side patch here, so nothing defines the CONFIG_KSU_SUSFS*
-removed leftover dcache.c.rej
-removed leftover namespace.c.rej
-removed leftover namei.c.rej
-removed leftover fdinfo.c.rej
-removed leftover cmdline.c.rej
-removed leftover task_mmu.c.rej
-removed leftover sys.c.rej
-removed leftover sched.h.rej
-port complete
+job status: success
+run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53060441362
+commit: 8eb2f0db12d7084b54abd6a8ce12dff9c92afe02
 
 === .config SUSFS symbols ===
+CONFIG_KSU_SUSFS=y
+# CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT is not set
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y
+# CONFIG_KSU_SUSFS_TRY_UMOUNT is not set
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 
-=== first errors in the build log ===
-17:make[2]: *** [../scripts/kconfig/Makefile:104: a13ve_defconfig] Error 1
-18:make[1]: *** [/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/kernel/Makefile:557: a13ve_defconfig] Error 2
-19:make: *** [Makefile:146: sub-make] Error 2
+=== errors, with context ===
 
-=== build log (last 80 lines) ===
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-/bin/sh: 1: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 26: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 27: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 29: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 26: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 27: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-version.sh: 29: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-init/Kconfig:17: syntax error
-init/Kconfig:16: invalid option
-../scripts/clang-version.sh: 15: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-../scripts/gcc-plugin.sh: 11: ../toolchain/clang/host/linux-x86/clang-r383902/bin/clang: not found
-make[2]: *** [../scripts/kconfig/Makefile:104: a13ve_defconfig] Error 1
-make[1]: *** [/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/kernel/Makefile:557: a13ve_defconfig] Error 2
-make: *** [Makefile:146: sub-make] Error 2
+=== build log, first 120 lines ===
+pwd=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833
+CC=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
+CROSS_COMPILE=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
+(MTK_GMO_RAM_OPTIMIZE [=n] && MTK_ENG_BUILD [=n] || !MTK_GMO_RAM_OPTIMIZE [=n]) && DEBUG_FS [=n]MTK_SDA [=n](MTK_GMO_RAM_OPTIMIZE [=n] && MTK_ENG_BUILD [=n] || !MTK_GMO_RAM_OPTIMIZE [=n]) && DEBUG_FS [=n]MTK_SDA [=n]../drivers/ksun/Kbuild:117: -- KernelSU: ./usr/include not found, preinit disabled
+-- KernelSU-Next Git repo detected at: /home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/KernelSU-Next
+-- KernelSU-Next version: 30290
+-- KernelSU-Next version override: 33808
+-- KernelSU-Next tag: v3.5.0
+-- KernelSU-Next Manager signature size: 0x3e6
+-- KernelSU-Next Manager signature hash: 79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7
+-- KernelSU-Next: Hook mode: Manual
+-- KSU_NEXT: patching selinux/hooks.c for selinux_inode
+-- KSU_NEXT: patching selinux/hooks.c for selinux_cred
+-- KSU_NEXT: patching selinux/selinuxfs.c for selinux_inode
+-- KSU_NEXT: patching selinux/xfrm.c for selinux_cred
+-- KSU_NEXT: patching selinux/include/objsec.h for selinux_inode
+-- KSU_NEXT: patching selinux/include/objsec.h for selinux_cred
+../scripts/mod/modpost.c: In function ‘match’:
+../scripts/mod/modpost.c:804:30: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  804 |                         here = strstr(sym, bare);
+      |                              ^
+..
+..
+..
+../security/samsung/defex_lsm/pack_rules.c: In function ‘load_file_list’:
+../security/samsung/defex_lsm/pack_rules.c:21:5: warning: ‘__builtin_strncpy’ output may be truncated copying 4095 bytes from a string of length 8126 [-Wstringop-truncation]
+   21 |     strncpy((dst), (src), sizeof(dst) - 1);                               \
+      |     ^~~~~~~
+../security/samsung/defex_lsm/pack_rules.c:518:25: note: in expansion of macro ‘SAFE_STRCOPY’
+  518 |                         SAFE_STRCOPY(file_list[file_list_count - 1].file_name, str);
+      |                         ^~~~~~~~~~~~
+../drivers/ksun/Kbuild:117: -- KernelSU: ./usr/include not found, preinit disabled
+-- KernelSU-Next Git repo detected at: /home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/KernelSU-Next
+-- KernelSU-Next version: 30290
+-- KernelSU-Next version override: 33808
+-- KernelSU-Next tag: v3.5.0
+-- KernelSU-Next Manager signature size: 0x3e6
+-- KernelSU-Next Manager signature hash: 79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7
+-- KernelSU-Next: Hook mode: Manual
+..
+..
+..
+../drivers/misc/mediatek/connectivity/gps/Makefile:221: is connsys_chip judge by CONFIG_MTK_COMBO_CHIP
+CONFIG_MTK_PLATFORM := mt6768
+CONFIG_MTK_PLATFORM := "mt6768"
+MTK_PLATFORM := "mt6768"
+WARNING: vmlinux.o(.text+0x552634): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+The function clk_mt6768_scpsys_probe() references
+the variable __initdata scp_clks.
+This is often because clk_mt6768_scpsys_probe lacks a __initdata 
+annotation or the annotation of scp_clks is wrong.
+
+WARNING: vmlinux.o(.text+0x552648): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+The function clk_mt6768_scpsys_probe() references
+the variable __initdata scp_clks.
+This is often because clk_mt6768_scpsys_probe lacks a __initdata 
+annotation or the annotation of scp_clks is wrong.
+
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+WARNING: sound/soc/codecs/mt6357-accdet: 'accdet_read_audio_res' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6357-accdet: 'accdet_late_init' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6359-accdet: 'accdet_read_audio_res' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6359-accdet: 'accdet_late_init' exported twice. Previous export was in vmlinux
+
+=== build log, last 200 lines ===
+pwd=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833
+CC=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
+CROSS_COMPILE=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
+(MTK_GMO_RAM_OPTIMIZE [=n] && MTK_ENG_BUILD [=n] || !MTK_GMO_RAM_OPTIMIZE [=n]) && DEBUG_FS [=n]MTK_SDA [=n](MTK_GMO_RAM_OPTIMIZE [=n] && MTK_ENG_BUILD [=n] || !MTK_GMO_RAM_OPTIMIZE [=n]) && DEBUG_FS [=n]MTK_SDA [=n]../drivers/ksun/Kbuild:117: -- KernelSU: ./usr/include not found, preinit disabled
+-- KernelSU-Next Git repo detected at: /home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/KernelSU-Next
+-- KernelSU-Next version: 30290
+-- KernelSU-Next version override: 33808
+-- KernelSU-Next tag: v3.5.0
+-- KernelSU-Next Manager signature size: 0x3e6
+-- KernelSU-Next Manager signature hash: 79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7
+-- KernelSU-Next: Hook mode: Manual
+-- KSU_NEXT: patching selinux/hooks.c for selinux_inode
+-- KSU_NEXT: patching selinux/hooks.c for selinux_cred
+-- KSU_NEXT: patching selinux/selinuxfs.c for selinux_inode
+-- KSU_NEXT: patching selinux/xfrm.c for selinux_cred
+-- KSU_NEXT: patching selinux/include/objsec.h for selinux_inode
+-- KSU_NEXT: patching selinux/include/objsec.h for selinux_cred
+../scripts/mod/modpost.c: In function ‘match’:
+../scripts/mod/modpost.c:804:30: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  804 |                         here = strstr(sym, bare);
+      |                              ^
+..
+..
+..
+../security/samsung/defex_lsm/pack_rules.c: In function ‘load_file_list’:
+../security/samsung/defex_lsm/pack_rules.c:21:5: warning: ‘__builtin_strncpy’ output may be truncated copying 4095 bytes from a string of length 8126 [-Wstringop-truncation]
+   21 |     strncpy((dst), (src), sizeof(dst) - 1);                               \
+      |     ^~~~~~~
+../security/samsung/defex_lsm/pack_rules.c:518:25: note: in expansion of macro ‘SAFE_STRCOPY’
+  518 |                         SAFE_STRCOPY(file_list[file_list_count - 1].file_name, str);
+      |                         ^~~~~~~~~~~~
+../drivers/ksun/Kbuild:117: -- KernelSU: ./usr/include not found, preinit disabled
+-- KernelSU-Next Git repo detected at: /home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/KernelSU-Next
+-- KernelSU-Next version: 30290
+-- KernelSU-Next version override: 33808
+-- KernelSU-Next tag: v3.5.0
+-- KernelSU-Next Manager signature size: 0x3e6
+-- KernelSU-Next Manager signature hash: 79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7
+-- KernelSU-Next: Hook mode: Manual
+..
+..
+..
+../drivers/misc/mediatek/connectivity/gps/Makefile:221: is connsys_chip judge by CONFIG_MTK_COMBO_CHIP
+CONFIG_MTK_PLATFORM := mt6768
+CONFIG_MTK_PLATFORM := "mt6768"
+MTK_PLATFORM := "mt6768"
+WARNING: vmlinux.o(.text+0x552634): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+The function clk_mt6768_scpsys_probe() references
+the variable __initdata scp_clks.
+This is often because clk_mt6768_scpsys_probe lacks a __initdata 
+annotation or the annotation of scp_clks is wrong.
+
+WARNING: vmlinux.o(.text+0x552648): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+The function clk_mt6768_scpsys_probe() references
+the variable __initdata scp_clks.
+This is often because clk_mt6768_scpsys_probe lacks a __initdata 
+annotation or the annotation of scp_clks is wrong.
+
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-ld: warning: -z norelro ignored
+WARNING: sound/soc/codecs/mt6357-accdet: 'accdet_read_audio_res' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6357-accdet: 'accdet_late_init' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6359-accdet: 'accdet_read_audio_res' exported twice. Previous export was in vmlinux
+WARNING: sound/soc/codecs/mt6359-accdet: 'accdet_late_init' exported twice. Previous export was in vmlinux
