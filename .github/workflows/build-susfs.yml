@@ -1,4 +1,18 @@
-# Build the equinoX kernel with SUSFS v1.5.5, phase 2: the command channel.
+# Build the equinoX kernel with SUSFS v1.5.5, phase 2b: a strict command channel.
+#
+# This is the phase-2 workflow with one behavioural change in the dispatch: a SUSFS
+# command id the kernel does not handle is now answered with -EINVAL, the same error
+# a stock kernel returns for a prctl option it does not implement, instead of a bare
+# success. Two things follow from that:
+#
+#   * an ordinary app probing prctl(0xDEADBEEF, <anything>) gets what an unpatched
+#     kernel gives it, so the channel is no longer a fingerprint (root detectors run
+#     that probe from a normal app uid, not from root);
+#   * ksu_susfs is unaffected: it reads its result from arg5, which a refused command
+#     leaves at the -1 the tool initialized, so a feature compiled out of the kernel
+#     still reports "SUSFS operation not supported, please enable it in kernel".
+#
+# Everything else is unchanged from phase 2.
 #
 # Branch susfs already carries the phase-1 port (kernel-side 50_ patch hand-merged,
 # CONFIG_KSU_SUSFS menu in fs/Kconfig, SUSFS config in the defconfig, KernelSU-Next
@@ -15,12 +29,19 @@
 #   4. fs/susfs.c          the two phase-1 stubs replaced with the real domain
 #                          checks on KernelSU-Next's is_ksu_domain()/is_zygote().
 #
+# The dispatch refuses, with -EINVAL, every command id it does not handle and every
+# caller that is not root. Handled commands behave exactly as they did in phase 2:
+# the operation runs and its result goes back through arg5. A command this build
+# compiles out (CONFIG_KSU_SUSFS_TRY_UMOUNT is not set on the device, so both umount
+# commands fall through) is refused the same way an unknown id is, which is what
+# ksu_susfs already expects from a kernel without that feature.
+#
 # The patch script is idempotent and every edit asserts a unique anchor, so a
 # silently misplaced change is impossible. The userspace tool is NOT modified.
 # The kernel is built in the proven layout: tree at the workspace root, toolchain
 # at ./toolchain, make run from the root.
 
-name: Build equinoX kernel with SUSFS (phase 2)
+name: Build equinoX kernel with SUSFS (phase 2b, strict channel)
 
 on:
   push:
@@ -31,7 +52,7 @@ permissions:
   contents: write
 
 env:
-  ARTIFACT: equinoX-A137x-ksu33808-susfs2
+  ARTIFACT: equinoX-A137x-ksu33808-susfs2b
 
 jobs:
   build:
@@ -222,9 +243,15 @@ jobs:
           	if ((unsigned int)option != (unsigned int)SUSFS_PRCTL_OPTION)
           		return -EINVAL;
 
-          	/* Configuring SUSFS is a root-only operation. */
+          	/*
+          	 * Configuring SUSFS is a root-only operation. A caller that is not root
+          	 * gets the answer a stock kernel gives for this option, which does not
+          	 * exist there: -EINVAL. Returning success here would let any app
+          	 * fingerprint the kernel with prctl(0xDEADBEEF, <anything>), which is
+          	 * exactly how root detectors probe.
+          	 */
           	if (current_uid().val != 0)
-          		return 0;
+          		return -EINVAL;
 
           	switch (arg2) {
           #ifdef CONFIG_KSU_SUSFS_SUS_PATH
@@ -397,9 +424,15 @@ jobs:
           		return 0;
           	}
           	default:
-          		/* Unknown or build-time-disabled command: leave arg5 alone, so
-          		 * ksu_susfs keeps its -1 and reports "not supported". */
-          		return 0;
+          		/*
+          		 * Unknown command id, or a command this build compiled out. A stock
+          		 * kernel rejects a prctl option it does not implement with -EINVAL,
+          		 * so that is what a probe gets here too. arg5 is deliberately left
+          		 * untouched: ksu_susfs initialized it to -1 and reads it back, so a
+          		 * genuinely unsupported feature still reports "not supported" and
+          		 * every handled command above is unaffected.
+          		 */
+          		return -EINVAL;
           	}
           }
           '''
@@ -465,6 +498,23 @@ jobs:
           grep -q 'CMD_SUSFS_ADD_SUS_PATH' KernelSU-Next/kernel/susfs/susfs_compat.c
           grep -q 'CMD_SUSFS_SHOW_ENABLED_FEATURES' KernelSU-Next/kernel/susfs/susfs_compat.c
           echo "all five phase-2 changes are in place"
+          echo "--- the strict channel is what was written ---"
+          python3 - <<'PYEOF2'
+          import re, sys
+          src = open('KernelSU-Next/kernel/susfs/susfs_compat.c').read()
+          problems = []
+          if not re.search(r'current_uid\(\)\.val != 0\)\s*\n\s*return -EINVAL;', src):
+              problems.append('the non-root path does not return -EINVAL')
+          if not re.search(r'default:\s*(?:/\*.*?\*/\s*)?return -EINVAL;', src, re.S):
+              problems.append('default: does not return -EINVAL')
+          if 'return 0;' in src[src.rindex('default:'):]:
+              problems.append('default: still returns 0')
+          if problems:
+              for problem in problems:
+                  print('::error::' + problem)
+              sys.exit(1)
+          print('strict channel verified: unhandled ids and non-root callers get -EINVAL')
+          PYEOF2
 
       - name: Install build dependencies
         run: |
