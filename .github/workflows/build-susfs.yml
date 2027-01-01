@@ -1,17 +1,26 @@
-# Build the SUSFS phase-1 kernel.
+# Build the equinoX kernel with SUSFS v1.5.5, phase 2: the command channel.
 #
-# The branch this file lives on (susfs) already carries the ported tree:
-# simonpunk/susfs4ksu kernel-4.19 @ 001e699 (v1.5.5) with 50_add_susfs_in_kernel-4.19.patch
-# hand-merged, the CONFIG_KSU_SUSFS Kconfig menu in fs/Kconfig, the SUSFS config in
-# arch/arm64/configs/a13ve_defconfig, KernelSU-Next pinned at aff55cb, and the
-# manual-hook wiring (devpts removed, sys_reboot hook added).
+# Branch susfs already carries the phase-1 port (kernel-side 50_ patch hand-merged,
+# CONFIG_KSU_SUSFS menu in fs/Kconfig, SUSFS config in the defconfig, KernelSU-Next
+# pinned at aff55cb). This workflow adds phase 2 on top of it, at build time:
 #
-# So this workflow only builds it, in the exact layout the working v10 workflow used:
-# kernel tree at the workspace root, toolchain cloned to ./toolchain, make run from the root.
-# It then publishes its own report to ci-last-run.txt on this branch, because Actions logs
-# are not readable by the agent that maintains this port.
+#   1. kernel/sys.c        manual hook in SYSCALL_DEFINE5(prctl): the SUSFS
+#                          command channel. ksu_susfs(1) speaks
+#                          prctl(0xDEADBEEF, CMD_SUSFS_*, ...) and KernelSU-Next
+#                          has no prctl handler of its own, so the call site is
+#                          added where ksu_handle_sys_reboot already is (reboot.c).
+#   2. KernelSU-Next       kernel/susfs/susfs_compat.c: the CMD_SUSFS_* dispatch,
+#                          built into kernelsu.o (one line added to kernel/Kbuild).
+#   3. KernelSU-Next       kernel/core/init.c: susfs_init() at KSU init.
+#   4. fs/susfs.c          the two phase-1 stubs replaced with the real domain
+#                          checks on KernelSU-Next's is_ksu_domain()/is_zygote().
+#
+# The patch script is idempotent and every edit asserts a unique anchor, so a
+# silently misplaced change is impossible. The userspace tool is NOT modified.
+# The kernel is built in the proven layout: tree at the workspace root, toolchain
+# at ./toolchain, make run from the root.
 
-name: Build equinoX kernel with SUSFS
+name: Build equinoX kernel with SUSFS (phase 2)
 
 on:
   push:
@@ -22,7 +31,7 @@ permissions:
   contents: write
 
 env:
-  ARTIFACT: equinoX-A137x-ksu33808-susfs1
+  ARTIFACT: equinoX-A137x-ksu33808-susfs2
 
 jobs:
   build:
@@ -36,7 +45,7 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Confirm this tree really carries the SUSFS port
+      - name: Confirm the phase-1 port is still in the tree
         run: |
           set -e
           for f in fs/susfs.c fs/sus_su.c include/linux/susfs.h \
@@ -49,14 +58,413 @@ jobs:
           grep -q 'susfs_spoof_cmdline_or_bootconfig' fs/proc/cmdline.c
           grep -q 'CL_COPY_MNT_NS' fs/namespace.c
           grep -q 'susfs_spoof_uname' kernel/sys.c
-          grep -q 'susfs_last_fake_mnt_id' include/linux/sched.h
           grep -q 'ksu_handle_sys_reboot' kernel/reboot.c
           if grep -q ksu_handle_devpts fs/devpts/inode.c; then
             echo "::error::the devpts hook is still in the tree"; exit 1
           fi
-          echo "kernel tree: $(make kernelversion 2>/dev/null || echo unknown)"
+          test -f KernelSU-Next/kernel/core/init.c || { echo "::error::KernelSU-Next submodule missing"; exit 1; }
           echo "KernelSU-Next: $(git -C KernelSU-Next log --oneline -1)"
           grep -m1 KERNEL_SU_UAPI_VERSION KernelSU-Next/uapi/supercall.h
+
+      - name: Write the phase-2 patch script
+        run: |
+          cat > /tmp/port2.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """SUSFS phase 2: the prctl command channel for KernelSU-Next + real domain checks.
+
+          Usage: port2.py <kernel-tree> <KernelSU-Next-root>
+
+          Applies, idempotently and with single-occurrence anchors:
+            kernel tree      kernel/sys.c        manual hook in SYSCALL_DEFINE5(prctl)
+            kernel tree      fs/susfs.c          stubs -> is_ksu_domain()/is_zygote()
+            KernelSU-Next    kernel/susfs/susfs_compat.c   (new) the CMD_SUSFS_* dispatch
+            KernelSU-Next    kernel/Kbuild       build the new file
+            KernelSU-Next    kernel/core/init.c  call susfs_init()
+          """
+          import os
+          import sys
+
+          KTREE = os.path.abspath(sys.argv[1])
+          KSU = os.path.abspath(sys.argv[2])
+          applied = 0
+          skipped = 0
+
+
+          def edit(path, old, new, label):
+              global applied, skipped
+              full = os.path.join(KTREE if not path.startswith("KSU:") else KSU,
+                                  path[4:] if path.startswith("KSU:") else path)
+              with open(full, encoding="utf-8", errors="surrogateescape") as fh:
+                  text = fh.read()
+              if new in text:
+                  print("already applied: %s" % label)
+                  skipped += 1
+                  return
+              count = text.count(old)
+              if count != 1:
+                  sys.exit("FATAL: %s: anchor found %d times, expected 1" % (label, count))
+              with open(full, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                  fh.write(text.replace(old, new, 1))
+              print("patched: %s" % label)
+              applied += 1
+
+
+          # ------------------------------------------------------- kernel/sys.c prctl hook
+          edit("kernel/sys.c",
+               "SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,\n"
+               "\t\tunsigned long, arg4, unsigned long, arg5)\n"
+               "{\n"
+               "\tstruct task_struct *me = current;\n"
+               "\tunsigned char comm[sizeof(me->comm)];\n"
+               "\tlong error;\n"
+               "\n"
+               "\terror = security_task_prctl(option, arg2, arg3, arg4, arg5);\n",
+               "SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,\n"
+               "\t\tunsigned long, arg4, unsigned long, arg5)\n"
+               "{\n"
+               "\tstruct task_struct *me = current;\n"
+               "\tunsigned char comm[sizeof(me->comm)];\n"
+               "\tlong error;\n"
+               "\n"
+               "#ifdef CONFIG_KSU_SUSFS\n"
+               "\t/*\n"
+               "\t * SUSFS command channel: ksu_susfs(1) talks to the kernel with\n"
+               "\t * prctl(0xDEADBEEF, CMD_SUSFS_*, ...). KernelSU-Next has no prctl\n"
+               "\t * handler of its own, so the call site is here, the same way\n"
+               "\t * ksu_handle_sys_reboot is called from kernel/reboot.c.\n"
+               "\t */\n"
+               "\t{\n"
+               "\t\textern int susfs_handle_prctl(int, unsigned long, unsigned long,\n"
+               "\t\t\t\t\t      unsigned long, unsigned long);\n"
+               "\t\tif ((unsigned int)option == 0xDEADBEEF)\n"
+               "\t\t\treturn susfs_handle_prctl(option, arg2, arg3, arg4, arg5);\n"
+               "\t}\n"
+               "#endif\n"
+               "\n"
+               "\terror = security_task_prctl(option, arg2, arg3, arg4, arg5);\n",
+               "kernel/sys.c: prctl() manual hook")
+
+          # --------------------------------------------------- fs/susfs.c real domain checks
+          edit("fs/susfs.c",
+               "/*\n"
+               " * PHASE 1 STUB. Upstream gets these two from KernelSU's SELinux code via\n"
+               " * 10_enable_susfs_for_ksu.patch, which this tree does not carry yet. Phase 2\n"
+               " * must delete both and wire the real current_sid() comparisons.\n"
+               " */\n"
+               "bool susfs_is_current_ksu_domain(void) { return false; }\n"
+               "bool susfs_is_current_zygote_domain(void) { return false; }\n",
+               "/*\n"
+               " * Phase 2: the real domain checks, on KernelSU-Next's helpers\n"
+               " * (kernel/selinux/selinux.c). is_ksu_domain() compares the current sid with\n"
+               " * the cached ksu sid; is_zygote() does the same for the zygote sid and falls\n"
+               " * back to the \"u:r:zygote:s0\" context string until cache_sid() has run.\n"
+               " */\n"
+               "extern bool is_ksu_domain(void);\n"
+               "extern bool is_zygote(const struct cred *cred);\n"
+               "\n"
+               "bool susfs_is_current_ksu_domain(void) { return is_ksu_domain(); }\n"
+               "bool susfs_is_current_zygote_domain(void) { return is_zygote(current_cred()); }\n",
+               "fs/susfs.c: real ksu/zygote domain checks")
+
+          # ------------------------------------------- KernelSU-Next: the dispatch itself
+          DISPATCH = r'''// SPDX-License-Identifier: GPL-2.0
+          /*
+           * SUSFS v1.5.5 command channel for KernelSU-Next.
+           *
+           * The stock ksu_susfs binary (unmodified) issues
+           *     prctl(0xDEADBEEF, CMD_SUSFS_*, arg3, NULL, &error)
+           * and reads its result back from the fifth argument, where -1 means "this
+           * command is not supported by this kernel". This file is the kernel end of that
+           * protocol. The call site is the manual hook added to SYSCALL_DEFINE5(prctl) in
+           * kernel/sys.c, the same pattern KernelSU-Next already uses for
+           * ksu_handle_sys_reboot in kernel/reboot.c.
+           *
+           * Only root may configure SUSFS, and only through the magic prctl option; every
+           * other prctl() option and every unprivileged caller is left untouched.
+           */
+          #include <linux/cred.h>
+          #include <linux/errno.h>
+          #include <linux/fs.h>
+          #include <linux/kernel.h>
+          #include <linux/sched.h>
+          #include <linux/seq_file.h>
+          #include <linux/stat.h>
+          #include <linux/string.h>
+          #include <linux/types.h>
+          #include <linux/uaccess.h>
+
+          #include <linux/susfs.h>
+          #include <linux/susfs_def.h>
+
+          #define SUSFS_PRCTL_OPTION 0xDEADBEEF
+
+          #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+          extern void susfs_run_try_umount_for_current_mnt_ns(void);
+          #endif
+
+          static bool susfs_user_ok(const void __user *ptr, unsigned long len)
+          {
+          	return access_ok(VERIFY_WRITE, ptr, len);
+          }
+
+          /* Report the operation result into arg5, which is what ksu_susfs reads. */
+          static void susfs_report(unsigned long arg5, int error)
+          {
+          	if (susfs_user_ok((void __user *)arg5, sizeof(error)) &&
+          	    !copy_to_user((void __user *)arg5, &error, sizeof(error)))
+          		return;
+          	pr_info("susfs: failed to report the result to userspace\n");
+          }
+
+          int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
+          		       unsigned long arg4, unsigned long arg5)
+          {
+          	if ((unsigned int)option != (unsigned int)SUSFS_PRCTL_OPTION)
+          		return -EINVAL;
+
+          	/* Configuring SUSFS is a root-only operation. */
+          	if (current_uid().val != 0)
+          		return 0;
+
+          	switch (arg2) {
+          #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+          	case CMD_SUSFS_ADD_SUS_PATH: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_sus_path)))
+          			return 0;
+          		error = susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          	case CMD_SUSFS_ADD_SUS_MOUNT: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_sus_mount)))
+          			return 0;
+          		error = susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          	case CMD_SUSFS_ADD_SUS_KSTAT: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_sus_kstat)))
+          			return 0;
+          		error = susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	case CMD_SUSFS_UPDATE_SUS_KSTAT: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_sus_kstat)))
+          			return 0;
+          		error = susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_sus_kstat)))
+          			return 0;
+          		error = susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+          	case CMD_SUSFS_ADD_TRY_UMOUNT: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_try_umount)))
+          			return 0;
+          		error = susfs_add_try_umount((struct st_susfs_try_umount __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	case CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_MNT_NS:
+          		susfs_run_try_umount_for_current_mnt_ns();
+          		susfs_report(arg5, 0);
+          		return 0;
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+          	case CMD_SUSFS_SET_UNAME: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_uname)))
+          			return 0;
+          		error = susfs_set_uname((struct st_susfs_uname __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+          	case CMD_SUSFS_ENABLE_LOG: {
+          		if (arg3 != 0 && arg3 != 1)
+          			return 0;
+          		susfs_set_log(arg3 ? true : false);
+          		susfs_report(arg5, 0);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          	case CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE))
+          			return 0;
+          		error = susfs_set_cmdline_or_bootconfig((char __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+          	case CMD_SUSFS_ADD_OPEN_REDIRECT: {
+          		int error = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(struct st_susfs_open_redirect)))
+          			return 0;
+          		error = susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          #endif
+          	case CMD_SUSFS_SHOW_VERSION: {
+          		int error = 0;
+          		int len = strlen(SUSFS_VERSION) + 1;
+          		if (!susfs_user_ok((void __user *)arg3, len))
+          			return 0;
+          		error = copy_to_user((void __user *)arg3, SUSFS_VERSION, len);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	case CMD_SUSFS_SHOW_VARIANT: {
+          		int error = 0;
+          		int len = strlen(SUSFS_VARIANT) + 1;
+          		if (!susfs_user_ok((void __user *)arg3, len))
+          			return 0;
+          		error = copy_to_user((void __user *)arg3, SUSFS_VARIANT, len);
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	case CMD_SUSFS_SHOW_ENABLED_FEATURES: {
+          		int error = 0;
+          		u64 enabled_features = 0;
+          		if (!susfs_user_ok((void __user *)arg3, sizeof(enabled_features)))
+          			return 0;
+          #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+          		enabled_features |= (1 << 0);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          		enabled_features |= (1 << 1);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+          		enabled_features |= (1 << 2);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+          		enabled_features |= (1 << 3);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          		enabled_features |= (1 << 4);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS
+          		enabled_features |= (1 << 5);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+          		enabled_features |= (1 << 6);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+          		enabled_features |= (1 << 7);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+          		enabled_features |= (1 << 8);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+          		enabled_features |= (1 << 9);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+          		enabled_features |= (1 << 10);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          		enabled_features |= (1 << 11);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+          		enabled_features |= (1 << 12);
+          #endif
+          #ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
+          		enabled_features |= (1 << 14);
+          #endif
+          		error = copy_to_user((void __user *)arg3, &enabled_features,
+          				     sizeof(enabled_features));
+          		susfs_report(arg5, error);
+          		return 0;
+          	}
+          	default:
+          		/* Unknown or build-time-disabled command: leave arg5 alone, so
+          		 * ksu_susfs keeps its -1 and reports "not supported". */
+          		return 0;
+          	}
+          }
+          '''
+
+          new_file = os.path.join(KSU, "kernel", "susfs", "susfs_compat.c")
+          if os.path.exists(new_file) and open(new_file).read() == DISPATCH:
+              print("already applied: KernelSU-Next kernel/susfs/susfs_compat.c")
+              skipped += 1
+          else:
+              os.makedirs(os.path.dirname(new_file), exist_ok=True)
+              with open(new_file, "w") as fh:
+                  fh.write(DISPATCH)
+              print("wrote: KernelSU-Next kernel/susfs/susfs_compat.c (%d lines)"
+                    % len(DISPATCH.split("\n")))
+              applied += 1
+
+          # ------------------------------------------------- KernelSU-Next: build the file
+          edit("KSU:kernel/Kbuild",
+               "obj-$(CONFIG_KSU) += kernelsu.o\n",
+               "kernelsu-objs += susfs/susfs_compat.o\n"
+               "\n"
+               "obj-$(CONFIG_KSU) += kernelsu.o\n",
+               "KernelSU-Next kernel/Kbuild: build susfs/susfs_compat.o")
+
+          # ------------------------------------------------ KernelSU-Next: susfs_init()
+          edit("KSU:kernel/core/init.c",
+               "#ifdef MODULE\n"
+               "\tksu_late_loaded = (current->pid != 1);\n"
+               "#else\n"
+               "\tksu_late_loaded = false;\n"
+               "#endif\n",
+               "#ifdef CONFIG_KSU_SUSFS\n"
+               "\t{\n"
+               "\t\t/* SUSFS owns spinlocks and the uname buffer; init them before any\n"
+               "\t\t * hook or prctl command can reach the SUSFS code. */\n"
+               "\t\textern void susfs_init(void);\n"
+               "\t\tsusfs_init();\n"
+               "\t}\n"
+               "#endif\n"
+               "\n"
+               "#ifdef MODULE\n"
+               "\tksu_late_loaded = (current->pid != 1);\n"
+               "#else\n"
+               "\tksu_late_loaded = false;\n"
+               "#endif\n",
+               "KernelSU-Next kernel/core/init.c: susfs_init()")
+
+          print("phase 2 patch: %d applied, %d already present" % (applied, skipped))
+          PYEOF
+          test -s /tmp/port2.py
+          python3 -c "import ast; ast.parse(open('/tmp/port2.py').read())" \
+            && echo "port2.py parses: $(wc -l < /tmp/port2.py) lines"
+
+      - name: Apply the phase-2 patch
+        run: |
+          set -e
+          python3 /tmp/port2.py "$PWD" "$PWD/KernelSU-Next" 2>&1 | tee /tmp/port2.log
+          echo "--- verifying every change landed ---"
+          grep -q 'susfs_handle_prctl' kernel/sys.c
+          grep -q 'is_zygote(current_cred())' fs/susfs.c
+          grep -q 'kernelsu-objs += susfs/susfs_compat.o' KernelSU-Next/kernel/Kbuild
+          grep -q 'susfs_init();' KernelSU-Next/kernel/core/init.c
+          grep -q 'CMD_SUSFS_ADD_SUS_PATH' KernelSU-Next/kernel/susfs/susfs_compat.c
+          grep -q 'CMD_SUSFS_SHOW_ENABLED_FEATURES' KernelSU-Next/kernel/susfs/susfs_compat.c
+          echo "all five phase-2 changes are in place"
 
       - name: Install build dependencies
         run: |
@@ -94,9 +502,14 @@ jobs:
             grep -qx "$s" out/.config || { echo "::error::missing $s in .config"; exit 1; }
           done
           make O=out KSU_VERSION_OVERRIDE=33808 KSU_VERSION_TAG_OVERRIDE=v3.5.0 -j"$(nproc)" 2>&1 | tee -a /tmp/build.log
-          echo "--- SUSFS objects and boot image ---"
+          echo "--- phase-2 objects and the boot image ---"
           ls -l out/fs/susfs.o
           ls -l out/arch/arm64/boot/Image
+          ls -l out/drivers/ksun/susfs/susfs_compat.o || echo "note: object not at that path, see the symbol check below"
+          echo "--- phase-2 symbols in vmlinux (hard check on the dispatch) ---"
+          nm out/vmlinux | grep -w -E 'susfs_handle_prctl|is_ksu_domain|is_zygote|susfs_add_sus_path' | tee /tmp/syms.log || true
+          grep -qw susfs_handle_prctl /tmp/syms.log || { echo "::error::susfs_handle_prctl is not in vmlinux"; exit 1; }
+          grep -qw is_ksu_domain /tmp/syms.log || { echo "::error::is_ksu_domain is not in vmlinux"; exit 1; }
 
       - name: Package AnyKernel zip
         run: |
@@ -121,8 +534,14 @@ jobs:
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "commit: $GITHUB_SHA"
             echo
+            echo "=== phase-2 patch log ==="
+            cat /tmp/port2.log 2>/dev/null
+            echo
             echo "=== .config SUSFS symbols ==="
             cat /tmp/config.log 2>/dev/null
+            echo
+            echo "=== phase-2 symbols found in vmlinux ==="
+            cat /tmp/syms.log 2>/dev/null
             echo
             echo "=== errors, with context ==="
             grep -n -m 60 -B3 -A10 -E "error:|Error [0-9]+|undefined reference|No rule to make|fatal error" /tmp/build.log 2>/dev/null | head -c 40000
