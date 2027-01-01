@@ -1,6 +1,14 @@
 job status: success
-run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53060441362
-commit: 8eb2f0db12d7084b54abd6a8ce12dff9c92afe02
+run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53066620126
+commit: 58e6ab87367257d6fae3c9db8ace8a61325ff6de
+
+=== phase-2 patch log ===
+patched: kernel/sys.c: prctl() manual hook
+patched: fs/susfs.c: real ksu/zygote domain checks
+wrote: KernelSU-Next kernel/susfs/susfs_compat.c (236 lines)
+patched: KernelSU-Next kernel/Kbuild: build susfs/susfs_compat.o
+patched: KernelSU-Next kernel/core/init.c: susfs_init()
+phase 2 patch: 5 applied, 0 already present
 
 === .config SUSFS symbols ===
 CONFIG_KSU_SUSFS=y
@@ -17,6 +25,12 @@ CONFIG_KSU_SUSFS_ENABLE_LOG=y
 CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+
+=== phase-2 symbols found in vmlinux ===
+ffffff8008f4ae8c T is_ksu_domain
+ffffff8008f4af5c T is_zygote
+ffffff80082d031c T susfs_add_sus_path
+ffffff8008f53778 T susfs_handle_prctl
 
 === errors, with context ===
 
@@ -67,13 +81,13 @@ CROSS_COMPILE=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/tool
 CONFIG_MTK_PLATFORM := mt6768
 CONFIG_MTK_PLATFORM := "mt6768"
 MTK_PLATFORM := "mt6768"
-WARNING: vmlinux.o(.text+0x552634): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+WARNING: vmlinux.o(.text+0x552690): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
 The function clk_mt6768_scpsys_probe() references
 the variable __initdata scp_clks.
 This is often because clk_mt6768_scpsys_probe lacks a __initdata 
 annotation or the annotation of scp_clks is wrong.
 
-WARNING: vmlinux.o(.text+0x552648): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+WARNING: vmlinux.o(.text+0x5526a4): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
 The function clk_mt6768_scpsys_probe() references
 the variable __initdata scp_clks.
 This is often because clk_mt6768_scpsys_probe lacks a __initdata 
@@ -134,13 +148,13 @@ CROSS_COMPILE=/home/runner/work/samsung_kernel_mt6833/samsung_kernel_mt6833/tool
 CONFIG_MTK_PLATFORM := mt6768
 CONFIG_MTK_PLATFORM := "mt6768"
 MTK_PLATFORM := "mt6768"
-WARNING: vmlinux.o(.text+0x552634): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+WARNING: vmlinux.o(.text+0x552690): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
 The function clk_mt6768_scpsys_probe() references
 the variable __initdata scp_clks.
 This is often because clk_mt6768_scpsys_probe lacks a __initdata 
 annotation or the annotation of scp_clks is wrong.
 
-WARNING: vmlinux.o(.text+0x552648): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
+WARNING: vmlinux.o(.text+0x5526a4): Section mismatch in reference from the function clk_mt6768_scpsys_probe() to the variable .init.data:scp_clks
 The function clk_mt6768_scpsys_probe() references
 the variable __initdata scp_clks.
 This is often because clk_mt6768_scpsys_probe lacks a __initdata 
