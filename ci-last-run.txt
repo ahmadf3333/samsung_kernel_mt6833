@@ -1,11 +1,11 @@
 job status: success
-run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53066620126
-commit: 58e6ab87367257d6fae3c9db8ace8a61325ff6de
+run: https://github.com/ahmadf3333/samsung_kernel_mt6833/actions/runs/53152544729
+commit: 3bdcf649f50ab616e25b5a97d28a68d904eb04bb
 
 === phase-2 patch log ===
 patched: kernel/sys.c: prctl() manual hook
 patched: fs/susfs.c: real ksu/zygote domain checks
-wrote: KernelSU-Next kernel/susfs/susfs_compat.c (236 lines)
+wrote: KernelSU-Next kernel/susfs/susfs_compat.c (248 lines)
 patched: KernelSU-Next kernel/Kbuild: build susfs/susfs_compat.o
 patched: KernelSU-Next kernel/core/init.c: susfs_init()
 phase 2 patch: 5 applied, 0 already present
